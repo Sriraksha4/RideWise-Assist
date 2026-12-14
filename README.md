@@ -3,7 +3,7 @@
 
 RideWise Assist is a role-aware conversational assistant built for a two-wheeler and electric vehicle rental platform. It answers customer and support-agent questions using structured operational data stored in SQLite and policy information extracted from the supplied PDF documents.
 
-The application combines **Text-to-SQL, Retrieval-Augmented Generation (RAG), deterministic business-rule calculations, and a NeoStats-hosted LLM endpoint** to generate evidence-grounded responses.
+The application combines **Text-to-SQL, Retrieval-Augmented Generation (RAG), deterministic business-rule calculations, and a configurable OpenAI-compatible chat-completions endpoint** to generate evidence-grounded responses.
 
 ---
 
@@ -52,13 +52,14 @@ Supported calculations include:
 
 ### Data-quality awareness
 - Detects upcoming bookings whose scheduled start is already in the past.
+- The supplied data contains bookings marked `UPC` whose scheduled start is in the past. These are excluded from current-upcoming results and reported as stale records.
 - Distinguishes successful, failed and pending payments.
 - Reports when required booking or payment information is missing.
 - Avoids calculating certain charges when the necessary evidence is unavailable.
 
 ### Transparency
 - Displays retrieved policy sources.
-- Shows generated SQL and database results in the answer context.
+- Uses generated SQL results to ground answers and can display the generated query for transparency.
 - Uses source references in deterministic policy calculations.
 - Communicates missing information instead of inventing values.
 
@@ -69,18 +70,19 @@ Supported calculations include:
 | Component | Technology |
 |---|---|
 | Frontend | Streamlit |
-| Programming language | Python |
+| Programming language | Python 3.10+ (validated with Python 3.12) |
 | Database | SQLite |
-| LLM integration | OpenAI-compatible Python SDK |
-| LLM provider | NeoStats-hosted endpoint |
-| PDF extraction | PyPDF |
+| LLM integration | OpenAI Python SDK, Chat Completions API |
+| LLM endpoint | Configurable OpenAI-compatible endpoint |
+| PDF extraction | `pypdf` (`PdfReader`) |
 | Text vectorization | Scikit-learn TF-IDF |
 | Similarity calculation | Cosine similarity |
 | Configuration | python-dotenv |
-| Testing | pytest / unittest |
+| Testing | Python `unittest`, Streamlit `AppTest` |
 | Version control | Git and GitHub |
 
 **Important:** The policy retrieval implementation uses TF-IDF lexical retrieval. It does not use transformer-based embeddings, a vector database, or LangChain.
+`pandas` is present in `requirements.txt`, but the current application modules do not import it.
 
 ---
 
@@ -111,7 +113,7 @@ Supported calculations include:
   BUSINESS RULES  SQL AGENT     POLICY RAG
        |            |              |
        v            v              v
-  Python Logic   NeoStats LLM   PDF Documents
+  Python Logic  Configured LLM  PDF Documents
                     |              |
                     v              v
                SQL VALIDATION   TF-IDF SEARCH
@@ -125,7 +127,7 @@ Supported calculations include:
                     CONTEXT ASSEMBLY
                             |
                             v
-                    NEOStats LLM
+                    CONFIGURED LLM ENDPOINT
                             |
                             v
                    GROUNDED RESPONSE
@@ -166,7 +168,6 @@ RideWise-Assist/
 ├── test_business_rules.py
 ├── test_policy_rag.py
 ├── test_sql_agent.py
-├── test_llm.py
 │
 ├── requirements.txt
 ├── .env.example
@@ -181,15 +182,14 @@ RideWise-Assist/
 |---|---|
 | `app.py` | Streamlit UI, session handling, question routing and response generation |
 | `db.py` | Read-only SQLite connection, customer scoping and database helper functions |
-| `llm.py` | NeoStats LLM configuration and API communication |
+| `llm.py` | OpenAI-compatible LLM configuration and API communication |
 | `sql_agent.py` | SQL generation, query validation, authorization and execution |
 | `policy_rag.py` | PDF extraction, chunking, TF-IDF indexing and policy retrieval |
 | `business_rules.py` | Deterministic rental, refund and penalty calculations |
-| `test_smoke.py` | Basic application and database checks |
+| `test_smoke.py` | Database, SQL-validation and policy-index smoke checks |
 | `test_business_rules.py` | Business calculation tests |
 | `test_policy_rag.py` | Policy retrieval tests |
 | `test_sql_agent.py` | SQL validation and access-control tests |
-| `test_llm.py` | LLM integration-related tests |
 
 ---
 
@@ -271,7 +271,7 @@ The SQL assistant converts natural-language questions into SQLite queries.
 1. Receive the user's question.
 2. Retrieve the available database schema.
 3. Include the user's role and database constraints in the SQL-generation prompt.
-4. Ask the configured NeoStats LLM to generate one SELECT query.
+4. Ask the configured OpenAI-compatible LLM to generate one SELECT query.
 5. Validate the generated SQL.
 6. Apply SQLite authorization rules.
 7. Execute the query against the read-only database connection.
@@ -422,7 +422,7 @@ The calculations are based on available database fields and supplied policy rule
 
 - Python 3.10 or newer.
 - Git.
-- Access to the official NeoStats event LLM credentials and endpoint.
+- Access to the official event LLM credentials and endpoint.
 - The supplied RideWise database and policy documents.
 
 ### Clone the repository
@@ -456,29 +456,30 @@ pip install -r requirements.txt
 
 ### Configure environment variables
 
-Create a local `.env` file by copying `.env.example`.
+Create a local `.env` file from `.env.example` only if you do not already have a `.env`; do not overwrite existing credentials.
 
-```bash
-cp .env.example .env
+Windows PowerShell:
+```powershell
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
-On Windows, you can also copy the file manually.
+macOS/Linux:
+```bash
+if [ ! -f .env ]; then cp .env.example .env; fi
+```
 
-Configure the official event values:
+Set the required official event values:
 
 ```env
-OPENAI_API_KEY=your_official_neostats_api_key
-OPENAI_BASE_URL=your_official_neostats_endpoint
+OPENAI_API_KEY=your_official_event_api_key
 OPENAI_MODEL=your_official_model_name
 ```
 
-Use only the credentials and endpoint supplied by the NeoStats organisers.
+`OPENAI_BASE_URL` is optional in the code. Set it only to the endpoint supplied by the event organizers. If it is unset, the OpenAI SDK uses its default endpoint; it does not automatically connect to NeoStats.
 
-Do not use a personal API key.
+Use only authorized event credentials. Never paste API keys into chat or commit `.env` to GitHub. If a key has been exposed, revoke it and replace it.
 
-Never commit `.env` to GitHub.
-
-The application uses the OpenAI-compatible SDK interface. Confirm the official endpoint and model configuration with the event organisers before running live LLM requests.
+The model and endpoint are not verified until a real request succeeds. Confirm both with the event organizers before sending requests.
 
 ---
 
@@ -543,25 +544,14 @@ Actual answers depend on the supplied database records, policy documents and ava
 
 The project includes tests for database access, business calculations, SQL validation and policy retrieval.
 
-Run the test suite:
+Run the offline unit tests:
 
 ```bash
-pytest -q
-```
-
-Run individual test modules:
-
-```bash
-python -m unittest test_business_rules.py
-python -m unittest test_policy_rag.py
-python -m unittest test_sql_agent.py
-```
-
-Run the smoke tests:
-
-```bash
+python -m unittest -v test_business_rules test_sql_agent test_policy_rag
 python test_smoke.py
 ```
+
+The Streamlit UI and direct-answer paths can also be exercised with Streamlit `AppTest`. No live LLM integration tests are included, so the external service is not contacted by these commands.
 
 ### Test coverage areas
 
@@ -607,12 +597,12 @@ These are application-level safeguards for the hackathon prototype, not a produc
 
 ### Current limitations
 
-- The SQL agent depends on the availability of the configured NeoStats LLM endpoint.
+- The SQL agent and natural-language policy answers depend on the configured LLM endpoint.
 - TF-IDF retrieval may miss semantically similar questions.
 - Character-based chunking can split policy clauses.
 - The customer ID selector does not authenticate the actual customer.
 - The support-agent selector does not authenticate employees.
-- The hosted LLM endpoint has not been validated with live event credentials.
+- The configured LLM endpoint and model have not been validated with live event credentials.
 - Generated SQL and business-rule behavior need continued adversarial and hidden-case testing.
 
 ### Future improvements
