@@ -1,6 +1,7 @@
 
 import re
 import sqlite3
+from datetime import datetime, timezone
 
 from db import apply_customer_scope, connect_readonly, table_schema
 from llm import complete
@@ -20,8 +21,15 @@ BLOCKED_FUNCTIONS = {
     "readfile",
 }
 
+RESTRICTED_COLUMNS = {
+    "customers": {"phone", "email", "date_of_birth", "driving_license_no"},
+    "payments": {"transaction_ref", "remarks"},
+    "damage_reports": {"description"},
+}
+
 
 def _make_sql(question, schema, role):
+    current_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     prompt = f"""
 Convert the user's question into ONE SQLite SELECT query.
 
@@ -32,6 +40,9 @@ Available schema:
 
 Rules:
 - Use only the five listed tables and their listed columns.
+- Select only the columns needed; never use SELECT *.
+- Do not select customer phone, email, date_of_birth or driving_license_no.
+- Do not select payment transaction_ref or remarks, or damage descriptions.
 - SELECT only. Never use INSERT, UPDATE, DELETE, DROP, ALTER,
   CREATE, PRAGMA, ATTACH, DETACH, or multiple statements.
 - Do not guess values.
@@ -43,6 +54,20 @@ Rules:
 - Customer role has already been restricted through scoped TEMP views.
 - Never qualify table names with a database name.
 - Do not use SQLite internal tables or dangerous functions.
+- Booking statuses: UPC=upcoming, ONG=ongoing, CMP=completed,
+  CNL_U=cancelled by customer, CNL_S=cancelled by RideWise, NSH=no-show.
+- Current UTC timestamp: {current_utc}.
+- For current upcoming bookings, require scheduled_start >= current UTC.
+- If UPC rows have a past scheduled_start, report the status/date inconsistency.
+- Users in questions refer to customers in the database.
+- Relationships: bookings.customer_id -> customers.customer_id;
+  bookings.vehicle_id -> vehicles.vehicle_id; payments.booking_id and
+  damage_reports.booking_id -> bookings.booking_id.
+- Payment statuses SUCCESS, FAILED and PENDING are distinct. Only SUCCESS
+  represents a completed payment. REFUND amounts are stored as negative values.
+- DEPOSIT is separate from rental charges and has no GST.
+- For booking cancellation/refund questions, include booked_at,
+  scheduled_start, cancelled_at and booking_status when available.
 
 Role: {role}
 Question: {question}
@@ -117,9 +142,12 @@ def _authorizer(role):
 
         if action == sqlite3.SQLITE_READ:
             table = (arg1 or "").lower()
+            column = (arg2 or "").lower()
             db_name = (database or "").lower()
 
             if table not in ALLOWED_TABLES:
+                return sqlite3.SQLITE_DENY
+            if column in RESTRICTED_COLUMNS.get(table, set()):
                 return sqlite3.SQLITE_DENY
 
             if role == "Customer":
@@ -157,7 +185,10 @@ def run_question(question, role, customer_id=None):
         conn.set_authorizer(_authorizer(role))
         cursor = conn.execute(sql)
         columns = [column[0] for column in cursor.description or ()]
-        rows = [dict(row) for row in cursor.fetchall()]
+        result_rows = cursor.fetchmany(51)
+        if len(result_rows) > 50:
+            raise ValueError("Query returned more than 50 rows; narrow the request.")
+        rows = [dict(row) for row in result_rows]
         return sql, columns, rows
     finally:
         conn.close()

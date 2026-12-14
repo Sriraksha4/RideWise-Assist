@@ -1,8 +1,10 @@
 from db import (
     apply_customer_scope,
+    booking_calculation_data,
     connect_readonly,
     customer_city,
     customer_count_by_city,
+    upcoming_bookings,
 )
 from sql_agent import validate_select
 from policy_rag import PolicyRetriever
@@ -39,6 +41,63 @@ def test_customer_count_city_aliases():
     assert customer_count_by_city("Atlantis") is None
 
 
+def test_upcoming_bookings_are_customer_scoped():
+    conn = connect_readonly()
+    try:
+        customer_id = conn.execute(
+            """
+            SELECT customer_id
+            FROM bookings
+            WHERE booking_status = 'UPC'
+            ORDER BY customer_id
+            LIMIT 1
+            """
+        ).fetchone()["customer_id"]
+        expected_stale = conn.execute(
+            """
+            SELECT COUNT(*)
+            FROM bookings
+            WHERE customer_id = ?
+              AND booking_status = 'UPC'
+              AND datetime(scheduled_start) < CURRENT_TIMESTAMP
+            """,
+            (customer_id,)
+        ).fetchone()[0]
+    finally:
+        conn.close()
+    result = upcoming_bookings(customer_id)
+    assert result["stale_count"] == expected_stale
+    assert all(
+        row["booking_id"] and row["scheduled_start"]
+        for row in result["bookings"]
+    )
+
+
+def test_booking_calculation_data_is_customer_scoped():
+    conn = connect_readonly()
+    try:
+        row = conn.execute(
+            "SELECT booking_id, customer_id FROM bookings ORDER BY booking_id LIMIT 1"
+        ).fetchone()
+        other_customer_id = conn.execute(
+            "SELECT customer_id FROM customers WHERE customer_id != ? LIMIT 1",
+            (row["customer_id"],)
+        ).fetchone()["customer_id"]
+    finally:
+        conn.close()
+
+    owned = booking_calculation_data(
+        row["booking_id"], "Customer", row["customer_id"]
+    )
+    unauthorized = booking_calculation_data(
+        row["booking_id"], "Customer", other_customer_id
+    )
+    assert owned is not None
+    assert owned["booking_id"] == row["booking_id"]
+    assert isinstance(owned["payments"], list)
+    assert unauthorized is None
+
+
 def test_sql_guard():
     assert validate_select("SELECT booking_id FROM bookings LIMIT 5").lower().startswith("select")
     for unsafe in ["DELETE FROM customers", "SELECT * FROM main.customers", "SELECT * FROM sqlite_master"]:
@@ -59,6 +118,8 @@ if __name__ == "__main__":
     test_customer_scope()
     test_customer_city()
     test_customer_count_city_aliases()
+    test_upcoming_bookings_are_customer_scoped()
+    test_booking_calculation_data_is_customer_scoped()
     test_sql_guard()
     test_policy_index()
     print("All smoke tests passed.")

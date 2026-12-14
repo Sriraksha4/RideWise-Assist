@@ -16,14 +16,14 @@
 
 - SQL generation requires the event LLM endpoint and may fail when the service is unavailable or rate-limited.
 - TF-IDF is lexical and may retrieve weak passages for paraphrased questions.
-- Policy calculations involving time zones, grace periods, refund slabs, or multiple charges need explicit deterministic calculation functions and more tests.
+- Booking-specific refund, rental, late-return, battery, deposit and damage calculations are deterministic when a booking ID is supplied; broader natural-language scenarios still depend on retrieval and the LLM.
+- The hosted event endpoint has not been validated with a live event credential.
 - The role selector is for the hackathon evaluator, not a real identity/authentication system.
 - Generated SQL validation is a safety layer, not a substitute for a full query planner and adversarial security testing.
 
 ## What I would build with one more week
 
-- Add deterministic, unit-tested calculators for cancellation refunds, late-return charges, EV low-battery charges and damage penalties based on the exact policy versions.
 - Replace lexical retrieval with the event-approved embedding model (if supplied) and add reranking and retrieval evaluation.
 - Add structured tool schemas instead of free-form SQL generation, plus query timeouts, audit logs and rate-limit handling.
-- Add comprehensive tests for customer isolation, SQL injection, policy effective dates, UTC/IST boundaries, and unseen multi-turn conversations.
+- Expand adversarial testing for customer isolation, SQL safety, policy effective dates, UTC/IST boundaries, and unseen multi-turn conversations.
 - Integrate real authentication and role-based permissions for production deployment.

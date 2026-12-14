@@ -2,7 +2,7 @@
 
 A local conversational assistant for RideWise customers and support agents. It retrieves operational facts from the supplied SQLite database and policy passages from the five supplied PDFs.
 
-## Architecturex
+## Architecture
 
 ```text
 Streamlit chat UI
@@ -54,7 +54,7 @@ Streamlit chat UI
 
 ## How to use
 
-- Choose **Customer**, enter a valid `customer_id` from the provided dataset and click **Start new conversation**.
+- Choose **Customer**, enter a valid `customer_id` from the provided dataset and click **Start new conversation**. This is an evaluation selector, not production authentication.
 - Or choose **Support Agent** and click **Start new conversation**.
 - Use **Start new conversation** again to reset the chat.
 
@@ -62,6 +62,8 @@ Streamlit chat UI
 
 - The provided database is opened read-only and is not modified.
 - For customer sessions, temporary SQLite views restrict customers, bookings, payments, damage reports and associated vehicles to that customer's own records. The original database is untouched.
+- Booking-specific refund, late-return, battery, damage, deposit and rental-charge answers use deterministic calculations when the question includes a booking ID (for example, `B-0001`).
+- Upcoming-booking answers check both the UPC status and scheduled start; stale UPC records are reported as data inconsistencies.
 - SQL is generated as a single SELECT, checked against an allowlist of tables and executed on a read-only connection.
 - Policy PDFs are chunked and indexed with local TF-IDF retrieval. This is lexical retrieval, not a semantic embedding model.
 - Answers are instructed to use retrieved evidence only and to disclose when information is missing.
@@ -72,4 +74,4 @@ Streamlit chat UI
 - TF-IDF retrieval can miss semantically related passages that use different wording.
 - The SQL allowlist and read-only connection reduce risk, but generated queries still need thorough testing against adversarial prompts and unseen cases.
 - The UI's session role is an evaluation selector, not production authentication.
-- Complex policy calculations should be verified against the exact policy wording and booking timestamps/time zones.
+- The hosted LLM endpoint has not been validated with a live event credential; do not use a personal API key.

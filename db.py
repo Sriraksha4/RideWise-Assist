@@ -41,8 +41,8 @@ def customer_exists(customer_id: str) -> bool:
     if not customer_id:
         return False
 
-    with connect_readonly() as conn:
-
+    conn = connect_readonly()
+    try:
         result = conn.execute(
             """
             SELECT 1
@@ -51,8 +51,9 @@ def customer_exists(customer_id: str) -> bool:
             """,
             (customer_id,)
         ).fetchone()
-
         return result is not None
+    finally:
+        conn.close()
 
 
 def customer_city(customer_id: str) -> str | None:
@@ -61,7 +62,8 @@ def customer_city(customer_id: str) -> str | None:
     if not customer_id:
         return None
 
-    with connect_readonly() as conn:
+    conn = connect_readonly()
+    try:
         result = conn.execute(
             """
             SELECT city
@@ -70,6 +72,8 @@ def customer_city(customer_id: str) -> str | None:
             """,
             (customer_id,)
         ).fetchone()
+    finally:
+        conn.close()
 
     city = result["city"] if result else None
     return city.strip() if isinstance(city, str) and city.strip() else None
@@ -81,7 +85,8 @@ def customer_count_by_city(city_query: str) -> tuple[str, int] | None:
     normalized_query = " ".join(city_query.split()).casefold()
     canonical_query = _CITY_ALIASES.get(normalized_query, normalized_query)
 
-    with connect_readonly() as conn:
+    conn = connect_readonly()
+    try:
         rows = conn.execute(
             """
             SELECT city, COUNT(*) AS total
@@ -90,6 +95,8 @@ def customer_count_by_city(city_query: str) -> tuple[str, int] | None:
             GROUP BY city
             """
         ).fetchall()
+    finally:
+        conn.close()
 
     canonical_counts = {}
     for row in rows:
@@ -103,6 +110,111 @@ def customer_count_by_city(city_query: str) -> tuple[str, int] | None:
         return None
 
     return canonical_query.title(), canonical_counts[canonical_query]
+
+
+def upcoming_bookings(customer_id=None):
+    """Return current and stale UPC bookings for an optional customer."""
+
+    conn = connect_readonly()
+    try:
+        scope = " AND customer_id = ?" if customer_id else ""
+        params = (customer_id,) if customer_id else ()
+        current_count = conn.execute(
+            """
+            SELECT COUNT(*)
+            FROM bookings
+            WHERE booking_status = 'UPC'
+              AND datetime(scheduled_start) >= CURRENT_TIMESTAMP
+            """ + scope,
+            params,
+        ).fetchone()[0]
+        stale_count = conn.execute(
+            """
+            SELECT COUNT(*)
+            FROM bookings
+            WHERE booking_status = 'UPC'
+              AND datetime(scheduled_start) < CURRENT_TIMESTAMP
+            """ + scope,
+            params,
+        ).fetchone()[0]
+        bookings = conn.execute(
+            """
+            SELECT booking_id, scheduled_start, scheduled_end
+            FROM bookings
+            WHERE booking_status = 'UPC'
+              AND datetime(scheduled_start) >= CURRENT_TIMESTAMP
+            """ + scope + """
+            ORDER BY scheduled_start
+            LIMIT 50
+            """,
+            params,
+        ).fetchall()
+        return {
+            "current_count": current_count,
+            "stale_count": stale_count,
+            "bookings": [dict(row) for row in bookings],
+        }
+    finally:
+        conn.close()
+
+
+def booking_calculation_data(booking_id, role, customer_id=None):
+    """Fetch only fields needed for booking policy calculations."""
+
+    if role not in {"Customer", "Support Agent"}:
+        raise ValueError("Unsupported session role.")
+    if role == "Customer" and not customer_id:
+        raise ValueError("Customer ID is required.")
+
+    conn = connect_readonly()
+    try:
+        query = """
+            SELECT b.booking_id, b.booked_at, b.scheduled_start,
+                   b.scheduled_end, b.actual_return_at, b.cancelled_at,
+                   b.booking_status, b.return_battery_pct,
+                   c.customer_tier, v.vehicle_type, v.hourly_rate,
+                   v.daily_rate
+            FROM bookings b
+            JOIN customers c ON c.customer_id = b.customer_id
+            JOIN vehicles v ON v.vehicle_id = b.vehicle_id
+            WHERE b.booking_id = ?
+        """
+        params = [booking_id]
+        if role == "Customer":
+            query += " AND b.customer_id = ?"
+            params.append(customer_id)
+
+        booking = conn.execute(query, params).fetchone()
+        if booking is None:
+            return None
+
+        payments = conn.execute(
+            """
+            SELECT payment_type, payment_status,
+                   SUM(amount) AS amount, SUM(gst_amount) AS gst_amount
+            FROM payments
+            WHERE booking_id = ?
+            GROUP BY payment_type, payment_status
+            """,
+            (booking_id,)
+        ).fetchall()
+        damage_reports = conn.execute(
+            """
+            SELECT claim_status, assessed_cost
+            FROM damage_reports
+            WHERE booking_id = ?
+            """,
+            (booking_id,)
+        ).fetchall()
+
+        result = dict(booking)
+        result["payments"] = [dict(row) for row in payments]
+        result["damage_reports"] = [
+            dict(row) for row in damage_reports
+        ]
+        return result
+    finally:
+        conn.close()
 
 
 def table_schema(conn, customer_id=None):
